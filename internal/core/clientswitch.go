@@ -36,6 +36,11 @@ import (
 // EventClientSwitch 客户端切换进度事件（step: backup/stop/write/start/done/error）
 const EventClientSwitch = "clientswitch:progress"
 
+// clientVerifyWaitAfterStart 切换后等客户端启动 + store/refresh 落盘的确认窗口。
+// Electron 冷启动 + 读登录位 + token 刷新/落盘在真实机上可达 ~90s，20s 会过期导致
+// 「假成功」：客户端稍后拒绝凭证并 clean()（写登标记 + 删登录文件）→ 登录随之失效。
+const clientVerifyWaitAfterStart = 90 * time.Second
+
 // OfficialClientAuthFile 官方客户端固定登录位路径（官方唯一实际读取的文件）。
 func OfficialClientAuthFile() (string, error) {
 	switch runtime.GOOS {
@@ -334,8 +339,13 @@ func (s *Service) ClientSwitchAccount(uid string) error {
 	// 5. 确认登录真的生效：客户端启动后会自己 store()/refresh()，
 	// 若凭证不被接受（刷新 401），它会立刻 clean() 并重新写登出标记——
 	// 只看「进程起来了」就报成功，正是「写了文件但界面仍未登录」的来源。
+	//
+	// 窗口不能再固定成 20s：Electron 冷启动 + 读登录位 + store/refresh 落盘
+	// 在真实机上经常要 >20s（实测登录态写入后客户端在 ~90s 才落登标记/清理凭证），
+	// 窗口内未看到标记就判定成功会把「切换成功」误报为成功——客户端随后拒绝凭证、
+	// clean() 写登标记并删登录文件，表现为「设置客户端登录 → 失效」。
 	switchStep("verify", "确认客户端登录态")
-	if err := verifyClientSession(pre.OfficialAuthFile, uid, 20*time.Second); err != nil {
+	if err := verifyClientSession(pre.OfficialAuthFile, uid, clientVerifyWaitAfterStart); err != nil {
 		return fmt.Errorf("登录文件已写入，但客户端启动后仍未登录：%w；备份在 %s", err, s.clientSwitchBackupDir())
 	}
 	switchStep("done", "切换完成，客户端已以 "+acc.Nickname+" 的身份登录")
